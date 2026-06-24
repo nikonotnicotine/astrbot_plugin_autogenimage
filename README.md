@@ -17,11 +17,11 @@
 | --- | --- | --- |
 | **API 地址** (`api_url`) | 填入你的生图 API 接口地址，如使用中转请记得加上 `/v1/chat/completions` 或 `/v1/images/generations` | 无 |
 | **API Key** (`api_key`) | 你的 API 密钥，用于生图接口的鉴权 | 无 |
-| **模型名称** (`model_name`) | 你要调用的生图模型名称，例如 `dall-e-3` 或 `gemini-3.1-flash-image` | 无 |
+| **模型名称** (`model_name`) | 你要调用的生图模型名称，例如 `image-2` 或 `gemini-3.1-flash-image` | 无 |
 | **调试模式** (`debug_mode`) | 开启后，会在控制台输出详细的 API 请求、分段信息和报错日志，便于排查问题 | `true` |
 | **清理缓存** (`clear_cache`) | 开启后，每次生成新图片前会自动清理 `images/` 目录下的旧图片，节省空间 | `true` |
-| **基础正向提示词** (`base_positive_prompt`) | 每次生图时**强制附加**的画质、风格和逻辑限定词（默认内置了一套极度逼真的 iPhone 手机实拍风格提示词） | 见配置文件 |
-| **基础负向提示词** (`base_negative_prompt`) | 用于排除不良特征（如塑料感、二次元、扭曲肢体等），提升出图成功率 | 见配置文件 |
+| **基础正向提示词** (`base_positive_prompt`) | 每次生图时**强制附加**的画质、风格和逻辑限定词 | 见配置文件 |
+| **基础负向提示词** (`base_negative_prompt`) | 用于排除不良特征，提升出图成功率 | 见配置文件 |
 | **API 超时时间** (`api_timeout`) | 等待图片生成的最大时长（单位：秒） | `180` |
 
 ## 🤖 必须添加的人设提示词 (Prompt)
