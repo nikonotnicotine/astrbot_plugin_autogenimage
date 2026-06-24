@@ -1,0 +1,50 @@
+{
+  "api_url": {
+    "description": "API 地址",
+    "type": "string",
+    "default": "",
+    "hint": "填入你的生图 API 接口地址，记得加上/v1/chat/completions"
+  },
+  "api_key": {
+    "description": "API Key",
+    "type": "string",
+    "default": "",
+    "hint": "填入你的 API 密钥"
+  },
+  "model_name": {
+    "description": "模型名称",
+    "type": "string",
+    "default": "",
+    "hint": "如 gemini-3.1-flash-image"
+  },
+  "debug_mode": {
+    "description": "调试模式",
+    "type": "bool",
+    "default": true,
+    "hint": "是否开启调试模式在日志中输出更多信息"
+  },
+  "clear_cache": {
+    "description": "清理缓存",
+    "type": "bool",
+    "default": true,
+    "hint": "是否自动清理历史图片缓存"
+  },
+  "base_positive_prompt": {
+    "description": "基础正向提示词",
+    "type": "string",
+    "default": "总体目标：生成一张高度真实的照片，完全模拟真实苹果手机（iPhone）拍摄的像素风格与成像特征。图片比例：3:4 。",
+    "hint": "每次生成图片时附加的基础提示词"
+  },
+  "base_negative_prompt": {
+    "description": "基础负向提示词",
+    "type": "string",
+    "default": "不美观，二次元人物，插画风格，色泽感差，\n塑料感（AI平滑塑料质感），过度磨皮，美颜滤镜，卡通渲染，手绘，素描，水彩，油画，\nAI生成痕迹（如扭曲的手指、多余或缺少的手指、不合理的肢体结构），\n边缘伪影（不自然的发光边缘），过度锐化，不正确的反光，错误阴影方向，\n透视错误（物品大小比例不符合真实世界），摆拍感（影棚感、刻意构图），\n生活常识错误（如悬浮物体、错误的光源位置），\n噪点异常（完全没有噪点或噪点过于人工），\n不正确的高光溢出，色彩断层，\n不真实的动态范围（死黑或死白过多），\n镜头畸变过度或完全无畸变（不符合真实 iPhone 镜头特征），\n不真实的纹理（如布料、皮肤、材质表面像塑料或蜡），\n与当前时间光照不符（如白天出现夜景光源，夜晚出现无源日光），\n非生活化元素（如科幻道具、奇幻生物、过度干净的极简主义空间），\n乱码、水印、文字标记。",
+    "hint": "每次生成图片时附加的负向提示词"
+  },
+  "api_timeout": {
+    "description": "API 超时时间",
+    "type": "int",
+    "default": 180,
+    "hint": "最长等待图片生成的时间（单位：秒）。"
+  }
+}

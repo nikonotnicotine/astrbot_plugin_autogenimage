@@ -1,0 +1,6 @@
+name: astrbot_plugin_autogenimage
+display_name: AI自主生图
+desc: 拦截并识别AI回复中的生图标记，自动调用独立生图API并返回图文混合消息。
+version: v1.0.0
+author: nikonotnicotine
+repo: "https://github.com/nikonotnicotine/astrbot_plugin_autogenimage"
