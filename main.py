@@ -22,7 +22,7 @@ class AutoGenImagePlugin(Star):
     def __init__(self, context: Context, config: dict = None): 
         super().__init__(context)
         # 正则匹配 [生成图片:内容] 或 [生成图片：内容]
-        self.image_pattern = re.compile(r'\[生成图片[:：](.*?)\]', re.DOTALL)
+        self.image_pattern = re.compile(r'\[生成图片[:：](.*?)\](?:\[参考图[:：]?(\d+)\])?', re.DOTALL)
         self.split_pattern = None
         self.cleanup_pattern = None
         self.use_findall = False
@@ -157,6 +157,7 @@ class AutoGenImagePlugin(Star):
                 if image_match:
                     before = seg[:image_match.start()].strip()
                     img_prompt = image_match.group(1).strip()
+                    ref_num = image_match.group(2) 
                     after = seg[image_match.end():].strip()
 
                     # (1) 发送前面的文字
@@ -169,10 +170,9 @@ class AutoGenImagePlugin(Star):
                     # (2) 发送图片
                     if img_prompt:
                         try:
-                            logger.info(f"正在请求API生成图片，提示词: {img_prompt}")
-                            # 调API拿图片URL
-                            image_url = await self.generate_image(img_prompt)
-                            
+                            logger.info(f"正在请求API生成图片，提示词: {img_prompt}" + (f"，参考图编号: {ref_num}" if ref_num else ""))
+                            # 调API拿图片URL（传入参考图编号）
+                            image_url = await self.generate_image(img_prompt, ref_num)                            
                             if image_url:
                                 # 【改动】将URL下载到本地文件夹，获取本地路径
                                 local_path = await self._download_and_save_image(image_url)
@@ -253,7 +253,7 @@ class AutoGenImagePlugin(Star):
             logger.error(f"保存图片时发生异常: {e}")
             return None
 
-    async def generate_image(self, ai_prompt: str) -> str:
+    async def generate_image(self, ai_prompt: str, ref_num: str = None) -> str:
         """负责发包给生图 API 并获取图片的函数"""
         api_url = self.config.get("api_url", "")
         api_key = self.config.get("api_key", "")
@@ -271,6 +271,24 @@ class AutoGenImagePlugin(Star):
 
         final_prompt = f"{base_pos}\n\n具体画面描述：{ai_prompt}"
 
+        # 【新增】读取参考图逻辑
+        ref_base64 = None
+        if ref_num:
+            ref_dir = self.config.get("ref_image_dir", "")
+            if ref_dir and os.path.exists(ref_dir):
+                for ext in [".jpg", ".png", ".jpeg"]:
+                    img_path = os.path.join(ref_dir, f"参考图{ref_num}{ext}")
+                    if os.path.exists(img_path):
+                        try:
+                            with open(img_path, "rb") as f:
+                                ref_base64 = base64.b64encode(f.read()).decode('utf-8')
+                            logger.info(f"成功读取参考图: {img_path}")
+                        except Exception as e:
+                            logger.error(f"读取参考图失败: {e}")
+                        break
+                if not ref_base64:
+                    logger.warning(f"未能在文件夹找到 参考图{ref_num} 的 jpg/png 文件")
+
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json"
@@ -279,10 +297,21 @@ class AutoGenImagePlugin(Star):
         is_chat_completions = "chat/completions" in api_url
         
         if is_chat_completions:
-            payload = {
-                "model": model_name,
-                "messages": [{"role": "user", "content": final_prompt}]
-            }
+            if ref_base64:
+                # 【新增】携带参考图片的图生图 Payload
+                payload = {
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": [
+                        {"type": "text", "text": final_prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{ref_base64}"}}
+                    ]}]
+                }
+            else:
+                # 原本文生图 Payload
+                payload = {
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": final_prompt}]
+                }
         else:
             payload = {
                 "model": model_name,
@@ -292,7 +321,6 @@ class AutoGenImagePlugin(Star):
 
         if self.debug_mode:
             logger.info(f"[DEBUG] === 开始请求生图API ===")
-            logger.info(f"[DEBUG] 请求URL: {api_url}")
 
         try:
             async with aiohttp.ClientSession() as session:

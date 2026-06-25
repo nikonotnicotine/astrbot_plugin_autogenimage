@@ -46,5 +46,11 @@
     "type": "int",
     "default": 180,
     "hint": "最长等待图片生成的时间（单位：秒）。"
+  },
+  "ref_image_dir": {
+    "description": "参考图文件夹",
+    "type": "string",
+    "default": "AstrBot\data\plugins\plugin_upload_astrbot_plugin_autogenimage\参考图",
+    "hint": "填入本地参考图所在的文件夹绝对路径（图生图专用）"
   }
 }
