@@ -22,7 +22,7 @@ class AutoGenImagePlugin(Star):
     def __init__(self, context: Context, config: dict = None): 
         super().__init__(context)
         # 正则匹配 [生成图片:内容] 或 [生成图片：内容]
-        self.image_pattern = re.compile(r'\[生成图片[:：](.*?)\](?:\[参考图[:：]?(\d+)\])?', re.DOTALL)
+        self.image_pattern = re.compile(r'\[生成图片[:：](.*?)\]', re.DOTALL)
         self.split_pattern = None
         self.cleanup_pattern = None
         self.use_findall = False
@@ -157,7 +157,6 @@ class AutoGenImagePlugin(Star):
                 if image_match:
                     before = seg[:image_match.start()].strip()
                     img_prompt = image_match.group(1).strip()
-                    ref_num = image_match.group(2) 
                     after = seg[image_match.end():].strip()
 
                     # (1) 发送前面的文字
@@ -170,9 +169,10 @@ class AutoGenImagePlugin(Star):
                     # (2) 发送图片
                     if img_prompt:
                         try:
-                            logger.info(f"正在请求API生成图片，提示词: {img_prompt}" + (f"，参考图编号: {ref_num}" if ref_num else ""))
-                            # 调API拿图片URL（传入参考图编号）
-                            image_url = await self.generate_image(img_prompt, ref_num)                            
+                            logger.info(f"正在请求API生成图片，提示词: {img_prompt}")
+                            # 调API拿图片URL
+                            image_url = await self.generate_image(img_prompt)
+                            
                             if image_url:
                                 # 【改动】将URL下载到本地文件夹，获取本地路径
                                 local_path = await self._download_and_save_image(image_url)
@@ -253,7 +253,263 @@ class AutoGenImagePlugin(Star):
             logger.error(f"保存图片时发生异常: {e}")
             return None
 
-    async def generate_image(self, ai_prompt: str, ref_num: str = None) -> str:
+    @filter.command("imagetest")
+    async def image_test(self, event: AstrMessageEvent):
+        """测试当前生图接口配置是否可用"""
+        test_prompt = "一只橘猫坐在窗边，柔和的自然光，真实摄影风格"
+        logger.info(f"开始执行生图测试，测试提示词: {test_prompt}")
+
+        image_url = await self.generate_image(test_prompt)
+        if not image_url:
+            yield event.plain_result(
+                "生图测试失败：接口未返回可用图片，请查看 AstrBot 日志。"
+            )
+            return
+
+        local_path = await self._download_and_save_image(image_url)
+        if not local_path:
+            yield event.plain_result(
+                "生图测试失败：接口已返回图片，但保存图片失败，请查看 AstrBot 日志。"
+            )
+            return
+
+        yield event.chain_result([Comp.Image.fromFileSystem(local_path)])
+
+    @staticmethod
+    def _as_image_data_url(encoded: str, mime_type: str = "image/png") -> str:
+        """将确认过的原始 Base64 图片转换为 data URL。"""
+        if not isinstance(encoded, str):
+            return ""
+
+        compact = re.sub(r"\s+", "", encoded)
+        if len(compact) < 64 or not re.fullmatch(r"[A-Za-z0-9+/=_-]+", compact):
+            return ""
+
+        try:
+            padded = compact + "=" * (-len(compact) % 4)
+            image_bytes = base64.b64decode(padded, altchars=b"-_", validate=False)
+        except Exception:
+            return ""
+
+        known_image = (
+            image_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+            or image_bytes.startswith(b"\xff\xd8\xff")
+            or image_bytes.startswith((b"GIF87a", b"GIF89a"))
+            or (
+                len(image_bytes) >= 12
+                and image_bytes.startswith(b"RIFF")
+                and image_bytes[8:12] == b"WEBP"
+            )
+            or image_bytes.lstrip().startswith(b"<svg")
+        )
+        if not known_image:
+            return ""
+
+        safe_mime = mime_type if str(mime_type).startswith("image/") else "image/png"
+        return f"data:{safe_mime};base64,{compact}"
+
+    def _extract_image_from_text(self, text: str) -> str:
+        """从文本、Markdown 或 JSON 字符串中提取图片 URL/Base64。"""
+        if not isinstance(text, str):
+            return ""
+
+        stripped = text.strip()
+        if not stripped:
+            return ""
+
+        if (
+            (stripped.startswith("{") and stripped.endswith("}"))
+            or (stripped.startswith("[") and stripped.endswith("]"))
+        ):
+            try:
+                image = self._extract_image_value(json.loads(stripped))
+                if image:
+                    return image
+            except (TypeError, ValueError, json.JSONDecodeError):
+                pass
+
+        data_url_match = re.search(
+            r"(data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=_-]+)",
+            stripped,
+            re.IGNORECASE,
+        )
+        if data_url_match:
+            return data_url_match.group(1)
+
+        markdown_match = re.search(
+            r"!\[[^\]]*\]\((https?://[^\s<>'\"]+)\)",
+            stripped,
+            re.IGNORECASE,
+        )
+        if markdown_match:
+            return markdown_match.group(1).rstrip(".,;")
+
+        url_match = re.search(
+            r"(https?://[^\s<>'\"]+)",
+            stripped,
+            re.IGNORECASE,
+        )
+        if url_match:
+            return url_match.group(1).rstrip(").,;]}")
+
+        return self._as_image_data_url(stripped)
+
+    def _extract_image_value(self, value, mime_type: str = "image/png") -> str:
+        """兼容提取常见中转站返回的 URL、b64_json 和内联图片结构。"""
+        if isinstance(value, str):
+            return self._extract_image_from_text(value)
+
+        if isinstance(value, list):
+            for item in value:
+                image = self._extract_image_value(item, mime_type)
+                if image:
+                    return image
+            return ""
+
+        if not isinstance(value, dict):
+            return ""
+
+        detected_mime = (
+            value.get("mime_type")
+            or value.get("mimeType")
+            or value.get("media_type")
+            or mime_type
+        )
+
+        for key in ("url", "image_url", "imageUrl"):
+            if key in value:
+                image = self._extract_image_value(value[key], detected_mime)
+                if image:
+                    return image
+
+        for key in ("b64_json", "base64", "b64"):
+            image = self._as_image_data_url(value.get(key), detected_mime)
+            if image:
+                return image
+
+        for key in ("inline_data", "inlineData"):
+            inline_data = value.get(key)
+            if isinstance(inline_data, dict):
+                inline_mime = (
+                    inline_data.get("mime_type")
+                    or inline_data.get("mimeType")
+                    or detected_mime
+                )
+                image = self._as_image_data_url(
+                    inline_data.get("data", ""),
+                    inline_mime,
+                )
+                if image:
+                    return image
+
+        for key in (
+            "image", "images", "content", "parts", "data", "output",
+            "choices", "candidates", "message", "result",
+        ):
+            if key in value:
+                image = self._extract_image_value(value[key], detected_mime)
+                if image:
+                    return image
+
+        return ""
+
+    @staticmethod
+    def _alternate_image_endpoint(api_url: str, target: str) -> str:
+        """在常见 OpenAI 兼容端点之间切换，保留域名和查询参数。"""
+        if target == "images":
+            return re.sub(
+                r"chat/completions(?=/?(?:\?|$))",
+                "images/generations",
+                api_url,
+                flags=re.IGNORECASE,
+            )
+        return re.sub(
+            r"images/generations(?=/?(?:\?|$))",
+            "chat/completions",
+            api_url,
+            flags=re.IGNORECASE,
+        )
+
+    def _build_image_request_attempts(
+        self,
+        api_url: str,
+        model_name: str,
+        final_prompt: str,
+    ):
+        """按原配置优先，构造少量常见中转站兼容请求。"""
+        chat_payload = {
+            "model": model_name,
+            "messages": [{"role": "user", "content": final_prompt}],
+        }
+        chat_modalities_payload = {
+            **chat_payload,
+            "modalities": ["text", "image"],
+        }
+        images_payload = {
+            "model": model_name,
+            "prompt": final_prompt,
+            "size": "1024x1024",
+        }
+        images_minimal_payload = {
+            "model": model_name,
+            "prompt": final_prompt,
+        }
+
+        is_chat_completions = "chat/completions" in api_url.lower()
+        is_images_generations = "images/generations" in api_url.lower()
+        attempts = []
+
+        if is_chat_completions:
+            attempts.extend(
+                [
+                    ("chat-completions", api_url, chat_payload),
+                    (
+                        "chat-completions-modalities",
+                        api_url,
+                        chat_modalities_payload,
+                    ),
+                ]
+            )
+            images_url = self._alternate_image_endpoint(api_url, "images")
+            if images_url != api_url:
+                attempts.extend(
+                    [
+                        ("images-generations", images_url, images_payload),
+                        (
+                            "images-generations-minimal",
+                            images_url,
+                            images_minimal_payload,
+                        ),
+                    ]
+                )
+        else:
+            attempts.extend(
+                [
+                    ("images-generations", api_url, images_payload),
+                    (
+                        "images-generations-minimal",
+                        api_url,
+                        images_minimal_payload,
+                    ),
+                ]
+            )
+            if is_images_generations:
+                chat_url = self._alternate_image_endpoint(api_url, "chat")
+                if chat_url != api_url:
+                    attempts.extend(
+                        [
+                            ("chat-completions", chat_url, chat_payload),
+                            (
+                                "chat-completions-modalities",
+                                chat_url,
+                                chat_modalities_payload,
+                            ),
+                        ]
+                    )
+
+        return attempts
+
+    async def generate_image(self, ai_prompt: str) -> str:
         """负责发包给生图 API 并获取图片的函数"""
         api_url = self.config.get("api_url", "")
         api_key = self.config.get("api_key", "")
@@ -271,90 +527,94 @@ class AutoGenImagePlugin(Star):
 
         final_prompt = f"{base_pos}\n\n具体画面描述：{ai_prompt}"
 
-        # 【新增】读取参考图逻辑
-        ref_base64 = None
-        if ref_num:
-            ref_dir = self.config.get("ref_image_dir", "")
-            if ref_dir and os.path.exists(ref_dir):
-                for ext in [".jpg", ".png", ".jpeg"]:
-                    img_path = os.path.join(ref_dir, f"参考图{ref_num}{ext}")
-                    if os.path.exists(img_path):
-                        try:
-                            with open(img_path, "rb") as f:
-                                ref_base64 = base64.b64encode(f.read()).decode('utf-8')
-                            logger.info(f"成功读取参考图: {img_path}")
-                        except Exception as e:
-                            logger.error(f"读取参考图失败: {e}")
-                        break
-                if not ref_base64:
-                    logger.warning(f"未能在文件夹找到 参考图{ref_num} 的 jpg/png 文件")
-
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json"
         }
-        
-        is_chat_completions = "chat/completions" in api_url
-        
-        if is_chat_completions:
-            if ref_base64:
-                # 【新增】携带参考图片的图生图 Payload
-                payload = {
-                    "model": model_name,
-                    "messages": [{"role": "user", "content": [
-                        {"type": "text", "text": final_prompt},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{ref_base64}"}}
-                    ]}]
-                }
-            else:
-                # 原本文生图 Payload
-                payload = {
-                    "model": model_name,
-                    "messages": [{"role": "user", "content": final_prompt}]
-                }
-        else:
-            payload = {
-                "model": model_name,
-                "prompt": final_prompt,
-                "size": "1024x1024" 
-            }
+
+        attempts = self._build_image_request_attempts(
+            api_url,
+            model_name,
+            final_prompt,
+        )
 
         if self.debug_mode:
-            logger.info(f"[DEBUG] === 开始请求生图API ===")
+            logger.info("[DEBUG] === 开始请求生图API ===")
+            logger.info(f"[DEBUG] 请求URL: {api_url}")
+
+        retryable_statuses = {400, 404, 405, 415, 422}
+        last_error = "接口未返回错误详情"
+        attempted_count = 0
 
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.post(api_url, headers=headers, json=payload, timeout=timeout_sec) as resp:
+                for index, (request_type, request_url, payload) in enumerate(
+                    attempts,
+                    start=1,
+                ):
+                    attempted_count = index
                     if self.debug_mode:
-                        logger.info(f"[DEBUG] API HTTP状态码: {resp.status}")
-                        
-                    if resp.status == 200:
-                        data = await resp.json()
-                        
-                        if is_chat_completions:
-                            message = data.get("choices", [{}])[0].get("message", {})
-                            
-                            # 1. 尝试从中转站特殊的 images 数组提取 base64 或 URL
-                            images_arr = message.get("images", [])
-                            if isinstance(images_arr, list) and len(images_arr) > 0:
-                                return images_arr[0].get("image_url", {}).get("url", "")
-                            
-                            # 2. 尝试从传统的 content 文本中提取 http URL
-                            content = message.get("content")
-                            if content and isinstance(content, str):
-                                url_match = re.search(r'(https?://[^\s\)]+)', content)
-                                if url_match:
-                                    return url_match.group(1)
-                            
-                            logger.error(f"未能在模型回复中找到图片数据: {json.dumps(message, ensure_ascii=False)}")
-                            return None
-                        else:
-                            # 标准 DALL-E 接口的解析
-                            return data["data"][0]["url"]
-                    else:
-                        error_text = await resp.text()
-                        logger.error(f"生图接口报错: {error_text}")
-                        return None
+                        logger.info(
+                            f"[DEBUG] 兼容请求 {index}/{len(attempts)}: "
+                            f"{request_type} -> {request_url}"
+                        )
+
+                    async with session.post(
+                        request_url,
+                        headers=headers,
+                        json=payload,
+                        timeout=timeout_sec,
+                    ) as resp:
+                        content_type = resp.headers.get("Content-Type", "").lower()
+
+                        is_raw_image = content_type.startswith(
+                            ("image/", "application/octet-stream")
+                        )
+                        if 200 <= resp.status < 300 and is_raw_image:
+                            image_bytes = await resp.read()
+                            encoded = base64.b64encode(image_bytes).decode("ascii")
+                            mime_type = content_type.split(";", 1)[0]
+                            image = self._as_image_data_url(encoded, mime_type)
+                            if image:
+                                return image
+
+                        response_text = await resp.text()
+                        if self.debug_mode:
+                            logger.info(f"[DEBUG] API HTTP状态码: {resp.status}")
+
+                        if 200 <= resp.status < 300:
+                            try:
+                                response_data = json.loads(response_text)
+                            except (TypeError, ValueError, json.JSONDecodeError):
+                                response_data = response_text
+
+                            image = self._extract_image_value(response_data)
+                            if image:
+                                return image
+
+                            last_error = (
+                                f"{request_type} 返回成功，但响应中没有可识别的"
+                                "图片 URL 或 Base64 数据"
+                            )
+                            if self.debug_mode:
+                                logger.warning(f"[DEBUG] {last_error}")
+                            continue
+
+                        error_text = response_text[:1000]
+                        last_error = (
+                            f"{request_type} HTTP {resp.status}: {error_text}"
+                        )
+                        if self.debug_mode:
+                            logger.warning(f"[DEBUG] {last_error}")
+
+                        if resp.status not in retryable_statuses:
+                            break
+
+            logger.error(
+                f"生图接口调用失败，已尝试 {attempted_count} 种兼容格式；"
+                f"最后结果: {last_error}"
+            )
+            return None
         except Exception as e:
             logger.error(f"网络请求错误: {e}")
             return None
