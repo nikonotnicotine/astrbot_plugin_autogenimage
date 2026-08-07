@@ -1,38 +1,43 @@
+import asyncio
+import base64
+import json
 import os
 import re
-import json
 import time
-import asyncio
+from urllib.parse import urlparse
+
 import aiohttp
-import base64
-from astrbot.api.event import filter, AstrMessageEvent, MessageChain
-from astrbot.api.star import Context, Star, register
-from astrbot.api import logger
+
 import astrbot.api.message_components as Comp
-from typing import List
+from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
+from astrbot.api.star import Context, Star, register
+
 
 @register(
     "autogenimage",
     "Assistant",
-    "检测AI返回内容中的生图标记[生成图片:]，提取提示词并调用API发送照片",
+    "检测AI返回内容中的生图标记[image:]，提取提示词并调用API发送照片",
     "1.0.0",
-    "https://github.com/yourusername/astrbot_plugin_autogenimage"
+    "https://github.com/yourusername/astrbot_plugin_autogenimage",
 )
 class AutoGenImagePlugin(Star):
-    def __init__(self, context: Context, config: dict = None): 
+    def __init__(self, context: Context, config: dict = None):
         super().__init__(context)
-        # 正则匹配 [生成图片:内容] 或 [生成图片：内容]
-        self.image_pattern = re.compile(r'\[生成图片[:：](.*?)\]', re.DOTALL)
+        # Match [image:content] and the legacy Chinese marker.
+        self.image_pattern = re.compile(
+            r"\[(?:image:|生成图片[:：])(.*?)\]", re.DOTALL | re.IGNORECASE
+        )
         self.split_pattern = None
         self.cleanup_pattern = None
         self.use_findall = False
-        
+
         # 直接接收框架传过来的配置字典！
         self.config = config or {}
-        
+
         # 直接获取 debug_mode
         self.debug_mode = self.config.get("debug_mode", False)
-        
+
         # 加载分段配置
         self._load_segmented_config()
         # 初始化图片保存的目录
@@ -40,15 +45,17 @@ class AutoGenImagePlugin(Star):
         if not os.path.exists(self.image_dir):
             os.makedirs(self.image_dir)
             logger.info(f"已创建本地图片临时文件夹：{self.image_dir}")
-        
-        logger.info(f"生图拦截插件已加载，当前模型：{self.config.get('model_name', 'dall-e-3')}")
+
+        logger.info(
+            f"生图拦截插件已加载，当前模型：{self.config.get('model_name', 'dall-e-3')}"
+        )
         if self.debug_mode:
             logger.info("====== 生图插件调试模式(Debug Mode) 已开启 ======")
 
     def _cleanup_text(self, text: str) -> str:
         """应用cleanup规则，清理无效字符"""
         if self.cleanup_pattern and text:
-            return self.cleanup_pattern.sub('', text).strip()
+            return self.cleanup_pattern.sub("", text).strip()
         return text
 
     def _load_segmented_config(self):
@@ -61,7 +68,7 @@ class AutoGenImagePlugin(Star):
             if split_mode == "words":
                 words = seg_cfg.get("split_words", ["。", "？", "！", "~", "…"])
                 escaped = [re.escape(w) for w in words]
-                self.split_pattern = re.compile(f'([{"".join(escaped)}])')
+                self.split_pattern = re.compile(f"([{''.join(escaped)}])")
             else:
                 regex = seg_cfg.get("regex", ".*?[。？！~…]+|.+$")
                 self.split_pattern = re.compile(regex)
@@ -73,7 +80,7 @@ class AutoGenImagePlugin(Star):
 
         except Exception as e:
             logger.warning(f"加载分段配置失败，使用默认: {e}")
-            self.split_pattern = re.compile(r'([\$\n])')
+            self.split_pattern = re.compile(r"([\$\n])")
             self.use_findall = False
 
     def _clear_old_images(self):
@@ -87,31 +94,6 @@ class AutoGenImagePlugin(Star):
                 logger.info("[DEBUG] 已清理旧的临时图片文件。")
         except Exception as e:
             logger.error(f"清理旧图片文件失败: {e}")
-
-    async def _download_and_save_image(self, url: str) -> str:
-        """下载图片并保存到本地指定文件夹"""
-        # 下载前先清空文件夹
-        self._clear_old_images()
-
-        # 生成新的临时文件名（使用时间戳确保不冲突）
-        file_path = os.path.join(self.image_dir, f"temp_{int(time.time())}.png")
-        
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url, timeout=60) as resp:
-                    if resp.status == 200:
-                        image_data = await resp.read()
-                        with open(file_path, "wb") as f:
-                            f.write(image_data)
-                        if self.debug_mode:
-                            logger.info(f"[DEBUG] 图片已成功下载到本地: {file_path}")
-                        return file_path
-                    else:
-                        logger.error(f"下载图片失败，状态码: {resp.status}")
-                        return None
-        except Exception as e:
-            logger.error(f"下载图片时发生异常: {e}")
-            return None
 
     @filter.on_decorating_result(priority=100)
     async def process_image_markers(self, event: AstrMessageEvent):
@@ -153,11 +135,11 @@ class AutoGenImagePlugin(Star):
                     continue
 
                 image_match = self.image_pattern.search(seg)
-                
+
                 if image_match:
-                    before = seg[:image_match.start()].strip()
+                    before = seg[: image_match.start()].strip()
                     img_prompt = image_match.group(1).strip()
-                    after = seg[image_match.end():].strip()
+                    after = seg[image_match.end() :].strip()
 
                     # (1) 发送前面的文字
                     if before:
@@ -172,20 +154,30 @@ class AutoGenImagePlugin(Star):
                             logger.info(f"正在请求API生成图片，提示词: {img_prompt}")
                             # 调API拿图片URL
                             image_url = await self.generate_image(img_prompt)
-                            
+
                             if image_url:
                                 # 【改动】将URL下载到本地文件夹，获取本地路径
-                                local_path = await self._download_and_save_image(image_url)
-                                
+                                local_path = await self._download_and_save_image(
+                                    image_url
+                                )
+
                                 if local_path:
                                     img_chain = MessageChain()
                                     # 改用 fromFileSystem 发送本地文件
-                                    img_chain.chain = [Comp.Image.fromFileSystem(local_path)]
+                                    img_chain.chain = [
+                                        Comp.Image.fromFileSystem(local_path)
+                                    ]
                                     await event.send(img_chain)
                                 else:
-                                    await event.send(event.plain_result(f"[图片下载到本地失败，无法发送]"))
+                                    await event.send(
+                                        event.plain_result(
+                                            "[图片下载到本地失败，无法发送]"
+                                        )
+                                    )
                             else:
-                                await event.send(event.plain_result(f"[图片生成失败，请检查API]"))
+                                await event.send(
+                                    event.plain_result("[图片生成失败，请检查API]")
+                                )
                         except Exception as e:
                             logger.error(f"处理并发送图片出错：{e}")
                             await event.send(event.plain_result("[图片生成发生异常]"))
@@ -218,39 +210,81 @@ class AutoGenImagePlugin(Star):
         except Exception as e:
             logger.error(f"处理生图标记时发生错误：{e}", exc_info=True)
 
+    async def _download_and_save_image(self, url: str) -> str | None:
+        """Download an image response and save it to the plugin cache.
 
-    async def _download_and_save_image(self, url: str) -> str:
-        """下载图片或解析Base64并保存到本地指定文件夹"""
+        Args:
+            url: Image URL or inline image data URL returned by the API.
+
+        Returns:
+            The local image path when saved successfully, otherwise None.
+        """
         self._clear_old_images()
         file_path = os.path.join(self.image_dir, f"temp_{int(time.time())}.png")
-        
+        safe_url = "inline image data"
+
         try:
-            # 【新增处理】如果返回的是 Base64 格式的图片数据
             if url.startswith("data:image"):
-                # 分离 data:image/jpeg;base64, 和 后面的实际数据
-                header, encoded = url.split(",", 1)
+                _, encoded = url.split(",", 1)
                 image_data = base64.b64decode(encoded)
                 with open(file_path, "wb") as f:
                     f.write(image_data)
                 if self.debug_mode:
-                    logger.info(f"[DEBUG] Base64 图片解析成功并保存到本地: {file_path}")
+                    logger.info(f"[DEBUG] Saved inline image data: {file_path}")
                 return file_path
 
-            # 【原有处理】如果是正常的 http 链接，去下载它
+            image_host = urlparse(url).netloc
+            api_host = urlparse(self.config.get("api_url", "")).netloc
+            download_headers = {}
+            api_key = self.config.get("api_key", "")
+            if api_key and image_host and image_host == api_host:
+                download_headers["Authorization"] = f"Bearer {api_key}"
+
+            download_timeout = self.config.get("api_timeout", 180)
+            parsed_url = urlparse(url)
+            safe_url = parsed_url._replace(
+                query="<redacted>" if parsed_url.query else ""
+            ).geturl()
+            if self.debug_mode:
+                logger.info(
+                    "[DEBUG] Downloading image: "
+                    f"url={safe_url}, authenticated={bool(download_headers)}, "
+                    f"timeout={download_timeout}s"
+                )
+
             async with aiohttp.ClientSession() as session:
-                async with session.get(url, timeout=60) as resp:
-                    if resp.status == 200:
+                async with session.get(
+                    url,
+                    headers=download_headers,
+                    timeout=download_timeout,
+                ) as resp:
+                    content_type = resp.headers.get("Content-Type", "").lower()
+                    if resp.status == 200 and content_type.startswith(
+                        ("image/", "application/octet-stream")
+                    ):
                         image_data = await resp.read()
                         with open(file_path, "wb") as f:
                             f.write(image_data)
                         if self.debug_mode:
-                            logger.info(f"[DEBUG] 图片已成功下载到本地: {file_path}")
+                            logger.info(
+                                f"[DEBUG] Image downloaded successfully: {file_path}"
+                            )
                         return file_path
-                    else:
-                        logger.error(f"下载图片失败，状态码: {resp.status}")
-                        return None
+
+                    response_body = (await resp.text(errors="replace"))[:1000]
+                    logger.error(
+                        "Image download failed: "
+                        f"status={resp.status}, "
+                        f"content_type={content_type or 'unknown'}, "
+                        f"url={safe_url}, body={response_body!r}"
+                    )
+                    return None
         except Exception as e:
-            logger.error(f"保存图片时发生异常: {e}")
+            logger.error(
+                "Image save failed: "
+                f"exception_type={type(e).__name__}, detail={e!r}, url={safe_url}",
+                exc_info=True,
+            )
             return None
 
     @filter.command("imagetest")
@@ -317,9 +351,8 @@ class AutoGenImagePlugin(Star):
         if not stripped:
             return ""
 
-        if (
-            (stripped.startswith("{") and stripped.endswith("}"))
-            or (stripped.startswith("[") and stripped.endswith("]"))
+        if (stripped.startswith("{") and stripped.endswith("}")) or (
+            stripped.startswith("[") and stripped.endswith("]")
         ):
             try:
                 image = self._extract_image_value(json.loads(stripped))
@@ -403,8 +436,16 @@ class AutoGenImagePlugin(Star):
                     return image
 
         for key in (
-            "image", "images", "content", "parts", "data", "output",
-            "choices", "candidates", "message", "result",
+            "image",
+            "images",
+            "content",
+            "parts",
+            "data",
+            "output",
+            "choices",
+            "candidates",
+            "message",
+            "result",
         ):
             if key in value:
                 image = self._extract_image_value(value[key], detected_mime)
@@ -437,6 +478,13 @@ class AutoGenImagePlugin(Star):
         final_prompt: str,
     ):
         """按原配置优先，构造少量常见中转站兼容请求。"""
+        requested_size = str(self.config.get("image_size") or "768x1024")
+        requested_size = requested_size.strip().lower()
+        image_size = {
+            "3:4": "768x1024",
+            "9:16": "576x1024",
+        }.get(requested_size, requested_size)
+
         chat_payload = {
             "model": model_name,
             "messages": [{"role": "user", "content": final_prompt}],
@@ -445,14 +493,18 @@ class AutoGenImagePlugin(Star):
             **chat_payload,
             "modalities": ["text", "image"],
         }
+        chat_payload["size"] = image_size
+        chat_modalities_payload["size"] = image_size
         images_payload = {
             "model": model_name,
             "prompt": final_prompt,
-            "size": "1024x1024",
+            "size": image_size,
+            "response_format": "url",
         }
         images_minimal_payload = {
             "model": model_name,
             "prompt": final_prompt,
+            "size": image_size,
         }
 
         is_chat_completions = "chat/completions" in api_url.lower()
@@ -460,16 +512,6 @@ class AutoGenImagePlugin(Star):
         attempts = []
 
         if is_chat_completions:
-            attempts.extend(
-                [
-                    ("chat-completions", api_url, chat_payload),
-                    (
-                        "chat-completions-modalities",
-                        api_url,
-                        chat_modalities_payload,
-                    ),
-                ]
-            )
             images_url = self._alternate_image_endpoint(api_url, "images")
             if images_url != api_url:
                 attempts.extend(
@@ -482,6 +524,16 @@ class AutoGenImagePlugin(Star):
                         ),
                     ]
                 )
+            attempts.extend(
+                [
+                    ("chat-completions", api_url, chat_payload),
+                    (
+                        "chat-completions-modalities",
+                        api_url,
+                        chat_modalities_payload,
+                    ),
+                ]
+            )
         else:
             attempts.extend(
                 [
@@ -520,7 +572,7 @@ class AutoGenImagePlugin(Star):
         if not api_url:
             logger.error("[容错拦截] 生图失败：未配置 API_URL！")
             return None
-            
+
         if not api_key:
             logger.error("[容错拦截] 生图失败：未配置 API_KEY！")
             return None
@@ -529,7 +581,7 @@ class AutoGenImagePlugin(Star):
 
         headers = {
             "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
         }
 
         attempts = self._build_image_request_attempts(
@@ -590,6 +642,22 @@ class AutoGenImagePlugin(Star):
 
                             image = self._extract_image_value(response_data)
                             if image:
+                                if self.debug_mode:
+                                    if image.startswith("data:image"):
+                                        logger.info(
+                                            "[DEBUG] Received inline image data: "
+                                            f"length={len(image)}"
+                                        )
+                                    else:
+                                        parsed_url = urlparse(image)
+                                        safe_url = parsed_url._replace(
+                                            query=(
+                                                "<redacted>" if parsed_url.query else ""
+                                            )
+                                        ).geturl()
+                                        logger.info(
+                                            f"[DEBUG] Received image URL: {safe_url}"
+                                        )
                                 return image
 
                             last_error = (
@@ -601,9 +669,7 @@ class AutoGenImagePlugin(Star):
                             continue
 
                         error_text = response_text[:1000]
-                        last_error = (
-                            f"{request_type} HTTP {resp.status}: {error_text}"
-                        )
+                        last_error = f"{request_type} HTTP {resp.status}: {error_text}"
                         if self.debug_mode:
                             logger.warning(f"[DEBUG] {last_error}")
 
