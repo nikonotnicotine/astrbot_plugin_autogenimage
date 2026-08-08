@@ -12,6 +12,7 @@ import astrbot.api.message_components as Comp
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star, register
+from astrbot.core.star.filter.command import GreedyStr
 
 
 @register(
@@ -304,6 +305,44 @@ class AutoGenImagePlugin(Star):
         if not local_path:
             yield event.plain_result(
                 "生图测试失败：接口已返回图片，但保存图片失败，请查看 AstrBot 日志。"
+            )
+            return
+
+        yield event.chain_result([Comp.Image.fromFileSystem(local_path)])
+
+    @filter.command("image")
+    async def generate_image_from_command(
+        self,
+        event: AstrMessageEvent,
+        prompt: GreedyStr = "",
+    ):
+        """Generate an image directly from a user command.
+
+        Args:
+            event: The event that invoked the command.
+            prompt: The complete image description after `/image`.
+
+        Yields:
+            The generated image or a concise failure message.
+        """
+        prompt = prompt.strip()
+        if not prompt:
+            yield event.plain_result("Usage: /image <image prompt>")
+            return
+
+        logger.info(f"Generating image from direct command: {prompt}")
+        image_url = await self.generate_image(prompt)
+        if not image_url:
+            yield event.plain_result(
+                "Image generation failed. Check the AstrBot logs for details."
+            )
+            return
+
+        local_path = await self._download_and_save_image(image_url)
+        if not local_path:
+            yield event.plain_result(
+                "The API generated an image, but AstrBot could not download it. "
+                "Check the AstrBot logs for details."
             )
             return
 
